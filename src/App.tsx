@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 type Tab = 'pulse' | 'ideas' | 'antihype' | 'profile';
 type Tone = 'cynic' | 'trader' | 'brief';
 type RadarFilter = 'all' | 'quiet_panic' | 'overheated_consensus';
+type MarketKey = 'ru_stocks' | 'bonds_deposits' | 'crypto';
 
 interface PulseResponse {
   tone: Tone;
@@ -27,7 +28,34 @@ interface RadarSignal {
   summary: string;
 }
 
+interface TgUser {
+  id?: number;
+  first_name?: string;
+  last_name?: string;
+  username?: string;
+}
+
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
+const MARKETS_STORAGE_KEY = 'antihype_selected_markets_v1';
+const DEFAULT_MARKETS: MarketKey[] = ['ru_stocks', 'bonds_deposits'];
+
+const MARKET_OPTIONS: { id: MarketKey; title: string; subtitle: string }[] = [
+  {
+    id: 'ru_stocks',
+    title: 'Акции РФ',
+    subtitle: 'Мосбиржа, голубые фишки, дивиденды и отчеты',
+  },
+  {
+    id: 'bonds_deposits',
+    title: 'Облигации и вклады',
+    subtitle: 'ОФЗ, корпоративный долг, ставка ЦБ и ликвидность',
+  },
+  {
+    id: 'crypto',
+    title: 'Криптовалюты',
+    subtitle: 'BTC, стейблкоины, рыночные циклы и волатильность',
+  },
+];
 
 const DIGEST: Record<Tone, string[]> = {
   cynic: [
@@ -95,6 +123,25 @@ const TAB_TITLES: Record<Tab, string> = {
   profile: 'Профиль',
 };
 
+function loadInitialMarkets(): MarketKey[] {
+  try {
+    const raw = localStorage.getItem(MARKETS_STORAGE_KEY);
+    if (!raw) return DEFAULT_MARKETS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return DEFAULT_MARKETS;
+    const valid = parsed.filter((x): x is MarketKey =>
+      x === 'ru_stocks' || x === 'bonds_deposits' || x === 'crypto'
+    );
+    return valid.length > 0 ? valid : DEFAULT_MARKETS;
+  } catch {
+    return DEFAULT_MARKETS;
+  }
+}
+
+function buildMarketsQuery(markets: MarketKey[]): string {
+  return markets.map((m) => `markets=${encodeURIComponent(m)}`).join('&');
+}
+
 function formatTime(unixTs?: number): string {
   if (!unixTs) return '';
   const d = new Date(unixTs * 1000);
@@ -105,6 +152,8 @@ export function App() {
   const [tab, setTab] = useState<Tab>('pulse');
   const [tone, setTone] = useState<Tone>('brief');
   const [radarFilter, setRadarFilter] = useState<RadarFilter>('all');
+  const [selectedMarkets, setSelectedMarkets] = useState<MarketKey[]>(loadInitialMarkets);
+  const [tgUser, setTgUser] = useState<TgUser | null>(null);
 
   const [headline, setHeadline] = useState('Главное за сегодня');
   const [bullets, setBullets] = useState<string[]>(DIGEST.brief);
@@ -119,14 +168,27 @@ export function App() {
     if (tg) {
       tg.ready();
       tg.expand();
+      const user = tg.initDataUnsafe?.user;
+      if (user) {
+        setTgUser(user);
+      }
     }
   }, []);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(MARKETS_STORAGE_KEY, JSON.stringify(selectedMarkets));
+    } catch {
+      // Игнорируем ошибки доступа к localStorage
+    }
+  }, [selectedMarkets]);
+
   const fetchPulse = useCallback(
-    async (currentTone: Tone, forceRefresh = false) => {
+    async (currentTone: Tone, currentMarkets: MarketKey[], forceRefresh = false) => {
       try {
+        const mq = buildMarketsQuery(currentMarkets);
         const res = await fetch(
-          `${API_BASE}/api/pulse?tone=${currentTone}&refresh=${forceRefresh}`
+          `${API_BASE}/api/pulse?tone=${currentTone}&refresh=${forceRefresh}&${mq}`
         );
         if (!res.ok) throw new Error('HTTP error');
         const data = (await res.json()) as PulseResponse;
@@ -145,56 +207,94 @@ export function App() {
     []
   );
 
-  const fetchIdeas = useCallback(async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/ideas`);
-      if (!res.ok) throw new Error('HTTP error');
-      const data = (await res.json()) as IdeaItem[];
-      setIdeas(data);
-    } catch {
-      setIdeas(FALLBACK_IDEAS);
-    }
-  }, []);
+  const fetchIdeas = useCallback(
+    async (currentMarkets: MarketKey[], forceRefresh = false) => {
+      try {
+        const mq = buildMarketsQuery(currentMarkets);
+        const res = await fetch(
+          `${API_BASE}/api/ideas?refresh=${forceRefresh}&${mq}`
+        );
+        if (!res.ok) throw new Error('HTTP error');
+        const data = (await res.json()) as IdeaItem[];
+        setIdeas(data);
+      } catch {
+        setIdeas(FALLBACK_IDEAS);
+      }
+    },
+    []
+  );
 
-  const fetchRadar = useCallback(async (currentFilter: RadarFilter) => {
-    try {
-      const res = await fetch(
-        `${API_BASE}/api/antihype?filter_type=${currentFilter}`
-      );
-      if (!res.ok) throw new Error('HTTP error');
-      const data = (await res.json()) as RadarSignal[];
-      setRadar(data);
-    } catch {
-      setRadar(
-        currentFilter === 'all'
-          ? FALLBACK_RADAR
-          : FALLBACK_RADAR.filter((item) => item.category === currentFilter)
-      );
-    }
-  }, []);
+  const fetchRadar = useCallback(
+    async (
+      currentFilter: RadarFilter,
+      currentMarkets: MarketKey[],
+      forceRefresh = false
+    ) => {
+      try {
+        const mq = buildMarketsQuery(currentMarkets);
+        const res = await fetch(
+          `${API_BASE}/api/antihype?filter_type=${currentFilter}&refresh=${forceRefresh}&${mq}`
+        );
+        if (!res.ok) throw new Error('HTTP error');
+        const data = (await res.json()) as RadarSignal[];
+        setRadar(data);
+      } catch {
+        setRadar(
+          currentFilter === 'all'
+            ? FALLBACK_RADAR
+            : FALLBACK_RADAR.filter((item) => item.category === currentFilter)
+        );
+      }
+    },
+    []
+  );
 
   useEffect(() => {
-    fetchPulse(tone, false);
-  }, [tone, fetchPulse]);
+    fetchPulse(tone, selectedMarkets, false);
+  }, [tone, selectedMarkets, fetchPulse]);
 
   useEffect(() => {
-    fetchIdeas();
-  }, [fetchIdeas]);
+    fetchIdeas(selectedMarkets, false);
+  }, [selectedMarkets, fetchIdeas]);
 
   useEffect(() => {
-    fetchRadar(radarFilter);
-  }, [radarFilter, fetchRadar]);
+    fetchRadar(radarFilter, selectedMarkets, false);
+  }, [radarFilter, selectedMarkets, fetchRadar]);
 
   const handleManualRefresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      await fetchPulse(tone, true);
-      await Promise.all([fetchIdeas(), fetchRadar(radarFilter)]);
+      await fetchPulse(tone, selectedMarkets, true);
+      await Promise.all([
+        fetchIdeas(selectedMarkets, false),
+        fetchRadar(radarFilter, selectedMarkets, false),
+      ]);
     } finally {
       setRefreshing(false);
     }
   };
+
+  const toggleMarket = (market: MarketKey) => {
+    setSelectedMarkets((prev) => {
+      if (prev.includes(market)) {
+        // Не даём снять последний рынок, чтобы всегда оставался минимум один фокус
+        if (prev.length === 1) return prev;
+        return prev.filter((item) => item !== market);
+      }
+      return [...prev, market];
+    });
+  };
+
+  const displayName = tgUser
+    ? [tgUser.first_name, tgUser.last_name].filter(Boolean).join(' ') || 'Инвестор'
+    : 'Гость (браузер)';
+
+  const displayHandle = tgUser?.username
+    ? `@${tgUser.username}`
+    : tgUser?.id
+      ? `ID ${tgUser.id}`
+      : 'Откройте в Telegram для автозаполнения профиля';
 
   return (
     <div
@@ -463,11 +563,67 @@ export function App() {
       )}
 
       {tab === 'profile' && (
-        <div style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
-          <h3 style={{ marginTop: 0 }}>Профиль</h3>
-          <p style={{ color: '#94a3b8', fontSize: 14 }}>
-            Настройки рынков, утреннего брифинга и Pro-доступа.
-          </p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
+            <div style={{ fontSize: 17, fontWeight: 700 }}>{displayName}</div>
+            <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+              {displayHandle}
+            </div>
+          </div>
+
+          <div style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
+            <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Интересующие рынки</h3>
+            <p style={{ margin: '0 0 12px', fontSize: 13, color: '#94a3b8' }}>
+              Выбор сохраняется автоматически и учитывается при формировании дайджеста.
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {MARKET_OPTIONS.map((opt) => {
+                const active = selectedMarkets.includes(opt.id);
+                return (
+                  <button
+                    key={opt.id}
+                    onClick={() => toggleMarket(opt.id)}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      textAlign: 'left',
+                      padding: '12px 14px',
+                      borderRadius: 12,
+                      border: active ? '1px solid #10b981' : '1px solid #334155',
+                      background: active ? '#0f172a' : '#162032',
+                      color: '#f8fafc',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 14, fontWeight: 600 }}>
+                        {opt.title}
+                      </div>
+                      <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
+                        {opt.subtitle}
+                      </div>
+                    </div>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        padding: '4px 8px',
+                        borderRadius: 8,
+                        background: active ? '#064e3b' : '#334155',
+                        color: active ? '#34d399' : '#94a3b8',
+                        marginLeft: 12,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {active ? 'ВКЛ' : 'ВЫКЛ'}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
