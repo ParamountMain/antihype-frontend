@@ -35,8 +35,15 @@ interface TgUser {
   username?: string;
 }
 
+interface StoredSettings {
+  markets: MarketKey[];
+  briefingEnabled: boolean;
+  briefingTime: string;
+  defaultTone: Tone;
+}
+
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
-const MARKETS_STORAGE_KEY = 'antihype_selected_markets_v1';
+const SETTINGS_STORAGE_KEY = 'antihype_user_settings_v2';
 const DEFAULT_MARKETS: MarketKey[] = ['ru_stocks', 'bonds_deposits'];
 
 const MARKET_OPTIONS: { id: MarketKey; title: string; subtitle: string }[] = [
@@ -55,6 +62,18 @@ const MARKET_OPTIONS: { id: MarketKey; title: string; subtitle: string }[] = [
     title: 'Криптовалюты',
     subtitle: 'BTC, стейблкоины, рыночные циклы и волатильность',
   },
+];
+
+const BRIEFING_TIMES = [
+  { id: '08:30', label: '08:30 МСК' },
+  { id: '09:30', label: '09:30 МСК' },
+  { id: '12:00', label: '12:00 МСК' },
+];
+
+const TONE_OPTIONS: { id: Tone; label: string }[] = [
+  { id: 'brief', label: 'За 15 сек' },
+  { id: 'trader', label: 'Друг-трейдер' },
+  { id: 'cynic', label: 'Циничный аналитик' },
 ];
 
 const DIGEST: Record<Tone, string[]> = {
@@ -123,18 +142,47 @@ const TAB_TITLES: Record<Tab, string> = {
   profile: 'Профиль',
 };
 
-function loadInitialMarkets(): MarketKey[] {
+function loadInitialSettings(): StoredSettings {
   try {
-    const raw = localStorage.getItem(MARKETS_STORAGE_KEY);
-    if (!raw) return DEFAULT_MARKETS;
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) {
+      return {
+        markets: DEFAULT_MARKETS,
+        briefingEnabled: true,
+        briefingTime: '09:30',
+        defaultTone: 'brief',
+      };
+    }
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return DEFAULT_MARKETS;
-    const valid = parsed.filter((x): x is MarketKey =>
-      x === 'ru_stocks' || x === 'bonds_deposits' || x === 'crypto'
-    );
-    return valid.length > 0 ? valid : DEFAULT_MARKETS;
+    const validMarkets = Array.isArray(parsed.markets)
+      ? parsed.markets.filter(
+          (x: unknown): x is MarketKey =>
+            x === 'ru_stocks' || x === 'bonds_deposits' || x === 'crypto'
+        )
+      : DEFAULT_MARKETS;
+
+    const validTone: Tone =
+      parsed.defaultTone === 'cynic' ||
+      parsed.defaultTone === 'trader' ||
+      parsed.defaultTone === 'brief'
+        ? parsed.defaultTone
+        : 'brief';
+
+    return {
+      markets: validMarkets.length > 0 ? validMarkets : DEFAULT_MARKETS,
+      briefingEnabled:
+        typeof parsed.briefingEnabled === 'boolean' ? parsed.briefingEnabled : true,
+      briefingTime:
+        typeof parsed.briefingTime === 'string' ? parsed.briefingTime : '09:30',
+      defaultTone: validTone,
+    };
   } catch {
-    return DEFAULT_MARKETS;
+    return {
+      markets: DEFAULT_MARKETS,
+      briefingEnabled: true,
+      briefingTime: '09:30',
+      defaultTone: 'brief',
+    };
   }
 }
 
@@ -149,14 +197,31 @@ function formatTime(unixTs?: number): string {
 }
 
 export function App() {
-  const [tab, setTab] = useState<Tab>('pulse');
-  const [tone, setTone] = useState<Tone>('brief');
-  const [radarFilter, setRadarFilter] = useState<RadarFilter>('all');
-  const [selectedMarkets, setSelectedMarkets] = useState<MarketKey[]>(loadInitialMarkets);
-  const [tgUser, setTgUser] = useState<TgUser | null>(null);
+  const [initialSettings] = useState<StoredSettings>(loadInitialSettings);
 
+  const [tab, setTab] = useState<Tab>('pulse');
+  const [tone, setTone] = useState<Tone>(initialSettings.defaultTone);
+  const [radarFilter, setRadarFilter] = useState<RadarFilter>('all');
+
+  const [selectedMarkets, setSelectedMarkets] = useState<MarketKey[]>(
+    initialSettings.markets
+  );
+  const [briefingEnabled, setBriefingEnabled] = useState<boolean>(
+    initialSettings.briefingEnabled
+  );
+  const [briefingTime, setBriefingTime] = useState<string>(
+    initialSettings.briefingTime
+  );
+  const [defaultTone, setDefaultTone] = useState<Tone>(
+    initialSettings.defaultTone
+  );
+  const [prefsStatus, setPrefsStatus] = useState<string>('');
+
+  const [tgUser, setTgUser] = useState<TgUser | null>(null);
   const [headline, setHeadline] = useState('Главное за сегодня');
-  const [bullets, setBullets] = useState<string[]>(DIGEST.brief);
+  const [bullets, setBullets] = useState<string[]>(
+    DIGEST[initialSettings.defaultTone]
+  );
   const [ideas, setIdeas] = useState<IdeaItem[]>(FALLBACK_IDEAS);
   const [radar, setRadar] = useState<RadarSignal[]>(FALLBACK_RADAR);
   const [apiOnline, setApiOnline] = useState<boolean>(false);
@@ -175,16 +240,50 @@ export function App() {
     }
   }, []);
 
+  // Сохраняем настройки в localStorage и синхронизируем с бэкендом
   useEffect(() => {
+    const nextSettings: StoredSettings = {
+      markets: selectedMarkets,
+      briefingEnabled,
+      briefingTime,
+      defaultTone,
+    };
     try {
-      localStorage.setItem(MARKETS_STORAGE_KEY, JSON.stringify(selectedMarkets));
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(nextSettings));
     } catch {
       // Игнорируем ошибки доступа к localStorage
     }
-  }, [selectedMarkets]);
+
+    const controller = new AbortController();
+    fetch(`${API_BASE}/api/preferences`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        user_id: tgUser?.id ? String(tgUser.id) : 'guest',
+        username: tgUser?.username || null,
+        markets: selectedMarkets,
+        briefing_enabled: briefingEnabled,
+        briefing_time: briefingTime,
+        default_tone: defaultTone,
+      }),
+    })
+      .then((res) => {
+        if (res.ok) setPrefsStatus('Сохранено');
+      })
+      .catch(() => {
+        // Тихий фолбэк, если сеть временно недоступна
+      });
+
+    return () => controller.abort();
+  }, [selectedMarkets, briefingEnabled, briefingTime, defaultTone, tgUser]);
 
   const fetchPulse = useCallback(
-    async (currentTone: Tone, currentMarkets: MarketKey[], forceRefresh = false) => {
+    async (
+      currentTone: Tone,
+      currentMarkets: MarketKey[],
+      forceRefresh = false
+    ) => {
       try {
         const mq = buildMarketsQuery(currentMarkets);
         const res = await fetch(
@@ -278,6 +377,7 @@ export function App() {
   };
 
   const toggleMarket = (market: MarketKey) => {
+    setPrefsStatus('');
     setSelectedMarkets((prev) => {
       if (prev.includes(market)) {
         if (prev.length === 1) return prev;
@@ -285,6 +385,12 @@ export function App() {
       }
       return [...prev, market];
     });
+  };
+
+  const handleSelectDefaultTone = (nextTone: Tone) => {
+    setPrefsStatus('');
+    setDefaultTone(nextTone);
+    setTone(nextTone);
   };
 
   const displayName = tgUser
@@ -585,17 +691,42 @@ export function App() {
 
       {tab === 'profile' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
-            <div style={{ fontSize: 17, fontWeight: 700 }}>{displayName}</div>
-            <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
-              {displayHandle}
+          <div
+            style={{
+              background: '#1e293b',
+              padding: 16,
+              borderRadius: 14,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: 17, fontWeight: 700 }}>{displayName}</div>
+              <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 4 }}>
+                {displayHandle}
+              </div>
             </div>
+            {prefsStatus && (
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: '#34d399',
+                  background: '#064e3b',
+                  padding: '4px 8px',
+                  borderRadius: 8,
+                }}
+              >
+                {prefsStatus}
+              </span>
+            )}
           </div>
 
           <div style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
             <h3 style={{ margin: '0 0 6px', fontSize: 16 }}>Интересующие рынки</h3>
             <p style={{ margin: '0 0 12px', fontSize: 13, color: '#94a3b8' }}>
-              Выбор сохраняется автоматически и учитывается при формировании дайджеста.
+              Учитывается при подборе идей и сигналов анти-хайп радара.
             </p>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -644,6 +775,110 @@ export function App() {
                 );
               })}
             </div>
+          </div>
+
+          <div style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 8,
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16 }}>Утренний брифинг</h3>
+                <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
+                  Краткая сводка перед открытием торгов
+                </div>
+              </div>
+
+              <button
+                onClick={() => {
+                  setPrefsStatus('');
+                  setBriefingEnabled((v) => !v);
+                }}
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  padding: '6px 12px',
+                  borderRadius: 10,
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: briefingEnabled ? '#10b981' : '#334155',
+                  color: briefingEnabled ? '#0f172a' : '#cbd5e1',
+                }}
+              >
+                {briefingEnabled ? 'Активен' : 'Выкл'}
+              </button>
+            </div>
+
+            {briefingEnabled && (
+              <div style={{ marginTop: 12 }}>
+                <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 6 }}>
+                  Время доставки
+                </div>
+                <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
+                  {BRIEFING_TIMES.map((t) => (
+                    <button
+                      key={t.id}
+                      onClick={() => {
+                        setPrefsStatus('');
+                        setBriefingTime(t.id);
+                      }}
+                      style={{
+                        flex: 1,
+                        padding: '8px 6px',
+                        borderRadius: 10,
+                        border:
+                          briefingTime === t.id
+                            ? '1px solid #10b981'
+                            : '1px solid #334155',
+                        background:
+                          briefingTime === t.id ? '#0f172a' : '#162032',
+                        color:
+                          briefingTime === t.id ? '#34d399' : '#cbd5e1',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 6 }}>
+                  Тон подачи по умолчанию
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {TONE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => handleSelectDefaultTone(opt.id)}
+                      style={{
+                        flex: 1,
+                        padding: '8px 6px',
+                        borderRadius: 10,
+                        border:
+                          defaultTone === opt.id
+                            ? '1px solid #10b981'
+                            : '1px solid #334155',
+                        background:
+                          defaultTone === opt.id ? '#0f172a' : '#162032',
+                        color:
+                          defaultTone === opt.id ? '#34d399' : '#cbd5e1',
+                        fontSize: 12,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
