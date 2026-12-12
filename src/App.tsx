@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+
 type Tab = 'pulse' | 'ideas' | 'antihype' | 'profile';
 type Tone = 'cynic' | 'trader' | 'brief';
 type RadarFilter = 'all' | 'quiet_panic' | 'overheated_consensus';
@@ -7,6 +8,8 @@ interface PulseResponse {
   tone: Tone;
   headline: string;
   bullets: string[];
+  source?: string;
+  updated_at?: number;
 }
 
 interface IdeaItem {
@@ -85,6 +88,19 @@ const CATEGORY_META: Record<RadarSignal['category'], { label: string; bg: string
   overheated_consensus: { label: 'Перегретый консенсус', bg: '#7c2d12', color: '#fdba74' },
 };
 
+const TAB_TITLES: Record<Tab, string> = {
+  pulse: 'Пульс',
+  ideas: 'Идеи',
+  antihype: 'Анти-хайп',
+  profile: 'Профиль',
+};
+
+function formatTime(unixTs?: number): string {
+  if (!unixTs) return '';
+  const d = new Date(unixTs * 1000);
+  return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+}
+
 export function App() {
   const [tab, setTab] = useState<Tab>('pulse');
   const [tone, setTone] = useState<Tone>('brief');
@@ -95,6 +111,8 @@ export function App() {
   const [ideas, setIdeas] = useState<IdeaItem[]>(FALLBACK_IDEAS);
   const [radar, setRadar] = useState<RadarSignal[]>(FALLBACK_RADAR);
   const [apiOnline, setApiOnline] = useState<boolean>(false);
+  const [refreshing, setRefreshing] = useState<boolean>(false);
+  const [updatedLabel, setUpdatedLabel] = useState<string>('');
 
   useEffect(() => {
     const tg = (window as any).Telegram?.WebApp;
@@ -104,89 +122,142 @@ export function App() {
     }
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    fetch(`${API_BASE}/api/pulse?tone=${tone}`)
-      .then((res) => {
+  const fetchPulse = useCallback(
+    async (currentTone: Tone, forceRefresh = false) => {
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/pulse?tone=${currentTone}&refresh=${forceRefresh}`
+        );
         if (!res.ok) throw new Error('HTTP error');
-        return res.json() as Promise<PulseResponse>;
-      })
-      .then((data) => {
-        if (!active) return;
+        const data = (await res.json()) as PulseResponse;
         setHeadline(data.headline);
         setBullets(data.bullets);
         setApiOnline(true);
-      })
-      .catch(() => {
-        if (!active) return;
+        if (data.updated_at) {
+          setUpdatedLabel(formatTime(data.updated_at));
+        }
+      } catch {
         setHeadline('Главное за сегодня');
-        setBullets(DIGEST[tone]);
+        setBullets(DIGEST[currentTone]);
         setApiOnline(false);
-      });
+      }
+    },
+    []
+  );
 
-    return () => {
-      active = false;
-    };
-  }, [tone]);
+  const fetchIdeas = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_BASE}/api/ideas`);
+      if (!res.ok) throw new Error('HTTP error');
+      const data = (await res.json()) as IdeaItem[];
+      setIdeas(data);
+    } catch {
+      setIdeas(FALLBACK_IDEAS);
+    }
+  }, []);
 
-  useEffect(() => {
-    let active = true;
-    fetch(`${API_BASE}/api/ideas`)
-      .then((res) => {
-        if (!res.ok) throw new Error('HTTP error');
-        return res.json() as Promise<IdeaItem[]>;
-      })
-      .then((data) => {
-        if (active) setIdeas(data);
-      })
-      .catch(() => {
-        if (active) setIdeas(FALLBACK_IDEAS);
-      });
-
-    return () => {
-      active = false;
-    };
+  const fetchRadar = useCallback(async (currentFilter: RadarFilter) => {
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/antihype?filter_type=${currentFilter}`
+      );
+      if (!res.ok) throw new Error('HTTP error');
+      const data = (await res.json()) as RadarSignal[];
+      setRadar(data);
+    } catch {
+      setRadar(
+        currentFilter === 'all'
+          ? FALLBACK_RADAR
+          : FALLBACK_RADAR.filter((item) => item.category === currentFilter)
+      );
+    }
   }, []);
 
   useEffect(() => {
-    let active = true;
-    fetch(`${API_BASE}/api/antihype?filter_type=${radarFilter}`)
-      .then((res) => {
-        if (!res.ok) throw new Error('HTTP error');
-        return res.json() as Promise<RadarSignal[]>;
-      })
-      .then((data) => {
-        if (active) setRadar(data);
-      })
-      .catch(() => {
-        if (!active) return;
-        setRadar(
-          radarFilter === 'all'
-            ? FALLBACK_RADAR
-            : FALLBACK_RADAR.filter((item) => item.category === radarFilter)
-        );
-      });
+    fetchPulse(tone, false);
+  }, [tone, fetchPulse]);
 
-    return () => {
-      active = false;
-    };
-  }, [radarFilter]);
+  useEffect(() => {
+    fetchIdeas();
+  }, [fetchIdeas]);
+
+  useEffect(() => {
+    fetchRadar(radarFilter);
+  }, [radarFilter, fetchRadar]);
+
+  const handleManualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await fetchPulse(tone, true);
+      await Promise.all([fetchIdeas(), fetchRadar(radarFilter)]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
-    <div style={{ background: '#0f172a', color: '#f8fafc', minHeight: '100vh', padding: '16px 16px 80px', fontFamily: 'sans-serif' }}>
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-        <h2 style={{ margin: 0, fontSize: 20 }}>AntiHype • Пульс</h2>
-        <span
-          style={{
-            fontSize: 12,
-            color: apiOnline ? '#34d399' : '#cbd5e1',
-            background: apiOnline ? '#064e3b' : '#334155',
-            padding: '4px 8px',
-            borderRadius: 8,
-          }}
-        >
-          {apiOnline ? 'API Live' : 'MVP'}
-        </span>
+    <div
+      style={{
+        background: '#0f172a',
+        color: '#f8fafc',
+        minHeight: '100vh',
+        padding: '16px 16px 80px',
+        fontFamily: 'sans-serif',
+      }}
+    >
+      <header
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 8,
+          marginBottom: 16,
+        }}
+      >
+        <div>
+          <h2 style={{ margin: 0, fontSize: 20 }}>
+            AntiHype • {TAB_TITLES[tab]}
+          </h2>
+          {updatedLabel && (
+            <div style={{ fontSize: 11, color: '#64748b', marginTop: 2 }}>
+              Обновлено в {updatedLabel}
+            </div>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            onClick={handleManualRefresh}
+            disabled={refreshing}
+            title="Сбросить кэш и загрузить свежие новости"
+            style={{
+              fontSize: 12,
+              fontWeight: 600,
+              color: '#e2e8f0',
+              background: '#1e293b',
+              border: '1px solid #334155',
+              padding: '4px 10px',
+              borderRadius: 8,
+              cursor: refreshing ? 'wait' : 'pointer',
+              opacity: refreshing ? 0.65 : 1,
+            }}
+          >
+            {refreshing ? 'Обновляю...' : '↻ Обновить'}
+          </button>
+
+          <span
+            style={{
+              fontSize: 12,
+              color: apiOnline ? '#34d399' : '#cbd5e1',
+              background: apiOnline ? '#064e3b' : '#334155',
+              padding: '4px 8px',
+              borderRadius: 8,
+            }}
+          >
+            {apiOnline ? 'API Live' : 'MVP'}
+          </span>
+        </div>
       </header>
 
       {tab === 'pulse' && (
@@ -219,9 +290,18 @@ export function App() {
 
           <div style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
             <h3 style={{ marginTop: 0, fontSize: 16 }}>{headline}</h3>
-            <ul style={{ paddingLeft: 18, margin: 0, lineHeight: 1.5, color: '#e2e8f0' }}>
+            <ul
+              style={{
+                paddingLeft: 18,
+                margin: 0,
+                lineHeight: 1.5,
+                color: '#e2e8f0',
+              }}
+            >
               {bullets.map((line, i) => (
-                <li key={i} style={{ marginBottom: 8 }}>{line}</li>
+                <li key={i} style={{ marginBottom: 8 }}>
+                  {line}
+                </li>
               ))}
             </ul>
           </div>
@@ -233,18 +313,57 @@ export function App() {
           {ideas.map((idea) => {
             const meta = SIDE_META[idea.side];
             return (
-              <div key={idea.ticker} style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <div
+                key={idea.ticker}
+                style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: 8,
+                  }}
+                >
                   <div>
                     <strong style={{ fontSize: 16 }}>{idea.ticker}</strong>
-                    <span style={{ color: '#94a3b8', fontSize: 13, marginLeft: 8 }}>{idea.name}</span>
+                    <span
+                      style={{ color: '#94a3b8', fontSize: 13, marginLeft: 8 }}
+                    >
+                      {idea.name}
+                    </span>
                   </div>
-                  <span style={{ fontSize: 11, fontWeight: 700, padding: '4px 8px', borderRadius: 8, background: meta.bg, color: meta.color }}>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 700,
+                      padding: '4px 8px',
+                      borderRadius: 8,
+                      background: meta.bg,
+                      color: meta.color,
+                    }}
+                  >
                     {meta.label}
                   </span>
                 </div>
-                <p style={{ margin: '0 0 8px', fontSize: 14, color: '#e2e8f0', lineHeight: 1.45 }}>{idea.thesis}</p>
-                <p style={{ margin: 0, fontSize: 12, color: '#94a3b8', lineHeight: 1.4 }}>
+                <p
+                  style={{
+                    margin: '0 0 8px',
+                    fontSize: 14,
+                    color: '#e2e8f0',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {idea.thesis}
+                </p>
+                <p
+                  style={{
+                    margin: 0,
+                    fontSize: 12,
+                    color: '#94a3b8',
+                    lineHeight: 1.4,
+                  }}
+                >
                   <strong style={{ color: '#cbd5e1' }}>Риск:</strong> {idea.risk}
                 </p>
               </div>
@@ -285,17 +404,57 @@ export function App() {
             {radar.map((item) => {
               const meta = CATEGORY_META[item.category];
               return (
-                <div key={item.ticker} style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <div
+                  key={item.ticker}
+                  style={{
+                    background: '#1e293b',
+                    padding: 16,
+                    borderRadius: 14,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      marginBottom: 8,
+                    }}
+                  >
                     <div>
                       <strong style={{ fontSize: 16 }}>{item.ticker}</strong>
-                      <span style={{ color: '#94a3b8', fontSize: 13, marginLeft: 8 }}>{item.name}</span>
+                      <span
+                        style={{
+                          color: '#94a3b8',
+                          fontSize: 13,
+                          marginLeft: 8,
+                        }}
+                      >
+                        {item.name}
+                      </span>
                     </div>
-                    <span style={{ fontSize: 11, fontWeight: 700, padding: '4px 8px', borderRadius: 8, background: meta.bg, color: meta.color }}>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 700,
+                        padding: '4px 8px',
+                        borderRadius: 8,
+                        background: meta.bg,
+                        color: meta.color,
+                      }}
+                    >
                       {meta.label}
                     </span>
                   </div>
-                  <p style={{ margin: 0, fontSize: 14, color: '#e2e8f0', lineHeight: 1.45 }}>{item.summary}</p>
+                  <p
+                    style={{
+                      margin: 0,
+                      fontSize: 14,
+                      color: '#e2e8f0',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    {item.summary}
+                  </p>
                 </div>
               );
             })}
@@ -306,11 +465,23 @@ export function App() {
       {tab === 'profile' && (
         <div style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
           <h3 style={{ marginTop: 0 }}>Профиль</h3>
-          <p style={{ color: '#94a3b8', fontSize: 14 }}>Настройки рынков, утреннего брифинга и Pro-доступа.</p>
+          <p style={{ color: '#94a3b8', fontSize: 14 }}>
+            Настройки рынков, утреннего брифинга и Pro-доступа.
+          </p>
         </div>
       )}
 
-      <nav style={{ position: 'fixed', bottom: 0, left: 0, right: 0, background: '#1e293b', display: 'flex', borderTop: '1px solid #334155' }}>
+      <nav
+        style={{
+          position: 'fixed',
+          bottom: 0,
+          left: 0,
+          right: 0,
+          background: '#1e293b',
+          display: 'flex',
+          borderTop: '1px solid #334155',
+        }}
+      >
         {[
           { id: 'pulse', label: 'Пульс' },
           { id: 'ideas', label: 'Идеи' },
