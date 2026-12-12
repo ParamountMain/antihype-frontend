@@ -40,10 +40,11 @@ interface StoredSettings {
   briefingEnabled: boolean;
   briefingTime: string;
   defaultTone: Tone;
+  proEnabled: boolean;
 }
 
 const API_BASE = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000';
-const SETTINGS_STORAGE_KEY = 'antihype_user_settings_v2';
+const SETTINGS_STORAGE_KEY = 'antihype_user_settings_v3';
 const DEFAULT_MARKETS: MarketKey[] = ['ru_stocks', 'bonds_deposits'];
 
 const MARKET_OPTIONS: { id: MarketKey; title: string; subtitle: string }[] = [
@@ -74,6 +75,12 @@ const TONE_OPTIONS: { id: Tone; label: string }[] = [
   { id: 'brief', label: 'За 15 сек' },
   { id: 'trader', label: 'Друг-трейдер' },
   { id: 'cynic', label: 'Циничный аналитик' },
+];
+
+const PRO_PERKS = [
+  'Персональный утренний брифинг в выбранное время',
+  'Фокус по выбранным рынкам и фильтрам радара',
+  'Мгновенный ручной сброс кэша по кнопке «Обновить»',
 ];
 
 const DIGEST: Record<Tone, string[]> = {
@@ -151,6 +158,7 @@ function loadInitialSettings(): StoredSettings {
         briefingEnabled: true,
         briefingTime: '09:30',
         defaultTone: 'brief',
+        proEnabled: false,
       };
     }
     const parsed = JSON.parse(raw);
@@ -175,6 +183,7 @@ function loadInitialSettings(): StoredSettings {
       briefingTime:
         typeof parsed.briefingTime === 'string' ? parsed.briefingTime : '09:30',
       defaultTone: validTone,
+      proEnabled: Boolean(parsed.proEnabled),
     };
   } catch {
     return {
@@ -182,6 +191,7 @@ function loadInitialSettings(): StoredSettings {
       briefingEnabled: true,
       briefingTime: '09:30',
       defaultTone: 'brief',
+      proEnabled: false,
     };
   }
 }
@@ -215,6 +225,9 @@ export function App() {
   const [defaultTone, setDefaultTone] = useState<Tone>(
     initialSettings.defaultTone
   );
+  const [proEnabled, setProEnabled] = useState<boolean>(
+    initialSettings.proEnabled
+  );
   const [prefsStatus, setPrefsStatus] = useState<string>('');
 
   const [tgUser, setTgUser] = useState<TgUser | null>(null);
@@ -240,13 +253,13 @@ export function App() {
     }
   }, []);
 
-  // Сохраняем настройки в localStorage и синхронизируем с бэкендом
   useEffect(() => {
     const nextSettings: StoredSettings = {
       markets: selectedMarkets,
       briefingEnabled,
       briefingTime,
       defaultTone,
+      proEnabled,
     };
     try {
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(nextSettings));
@@ -266,17 +279,25 @@ export function App() {
         briefing_enabled: briefingEnabled,
         briefing_time: briefingTime,
         default_tone: defaultTone,
+        pro_enabled: proEnabled,
       }),
     })
       .then((res) => {
         if (res.ok) setPrefsStatus('Сохранено');
       })
       .catch(() => {
-        // Тихий фолбэк, если сеть временно недоступна
+        // Тихий фолбэк при недоступности сети
       });
 
     return () => controller.abort();
-  }, [selectedMarkets, briefingEnabled, briefingTime, defaultTone, tgUser]);
+  }, [
+    selectedMarkets,
+    briefingEnabled,
+    briefingTime,
+    defaultTone,
+    proEnabled,
+    tgUser,
+  ]);
 
   const fetchPulse = useCallback(
     async (
@@ -707,20 +728,34 @@ export function App() {
                 {displayHandle}
               </div>
             </div>
-            {prefsStatus && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              {prefsStatus && (
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: '#34d399',
+                    background: '#064e3b',
+                    padding: '4px 8px',
+                    borderRadius: 8,
+                  }}
+                >
+                  {prefsStatus}
+                </span>
+              )}
               <span
                 style={{
                   fontSize: 11,
-                  fontWeight: 600,
-                  color: '#34d399',
-                  background: '#064e3b',
+                  fontWeight: 700,
+                  color: proEnabled ? '#0f172a' : '#cbd5e1',
+                  background: proEnabled ? '#10b981' : '#334155',
                   padding: '4px 8px',
                   borderRadius: 8,
                 }}
               >
-                {prefsStatus}
+                {proEnabled ? 'PRO' : 'FREE'}
               </span>
-            )}
+            </div>
           </div>
 
           <div style={{ background: '#1e293b', padding: 16, borderRadius: 14 }}>
@@ -879,6 +914,67 @@ export function App() {
                 </div>
               </div>
             )}
+          </div>
+
+          <div
+            style={{
+              background: '#1e293b',
+              padding: 16,
+              borderRadius: 14,
+              border: proEnabled ? '1px solid #10b981' : '1px solid #334155',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginBottom: 8,
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: 16 }}>AntiHype Pro</h3>
+                <div style={{ fontSize: 12, color: '#94a3b8', marginTop: 2 }}>
+                  {proEnabled
+                    ? 'Расширенный профиль активен'
+                    : 'Базовый доступ подключён'}
+                </div>
+              </div>
+              <button
+                onClick={() => {
+                  setPrefsStatus('');
+                  setProEnabled((v) => !v);
+                }}
+                style={{
+                  fontSize: 12,
+                  fontWeight: 700,
+                  padding: '7px 12px',
+                  borderRadius: 10,
+                  border: 'none',
+                  cursor: 'pointer',
+                  background: proEnabled ? '#334155' : '#10b981',
+                  color: proEnabled ? '#e2e8f0' : '#0f172a',
+                }}
+              >
+                {proEnabled ? 'Отключить Pro' : 'Активировать Pro'}
+              </button>
+            </div>
+
+            <ul
+              style={{
+                paddingLeft: 18,
+                margin: '10px 0 0',
+                fontSize: 13,
+                color: '#cbd5e1',
+                lineHeight: 1.5,
+              }}
+            >
+              {PRO_PERKS.map((perk, idx) => (
+                <li key={idx} style={{ marginBottom: 4 }}>
+                  {perk}
+                </li>
+              ))}
+            </ul>
           </div>
         </div>
       )}
