@@ -265,8 +265,10 @@ export function App() {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      await fetchPulse(tone, selectedMarkets, true);
+      const mq = buildMarketsQuery(selectedMarkets);
+      await fetch(`${API_BASE}/api/refresh?${mq}`, { method: 'POST' });
       await Promise.all([
+        fetchPulse(tone, selectedMarkets, false),
         fetchIdeas(selectedMarkets, false),
         fetchRadar(radarFilter, selectedMarkets, false),
       ]);
@@ -278,7 +280,6 @@ export function App() {
   const toggleMarket = (market: MarketKey) => {
     setSelectedMarkets((prev) => {
       if (prev.includes(market)) {
-        // Не даём снять последний рынок, чтобы всегда оставался минимум один фокус
         if (prev.length === 1) return prev;
         return prev.filter((item) => item !== market);
       }
@@ -315,8 +316,16 @@ export function App() {
           marginBottom: 16,
         }}
       >
-        <div>
-          <h2 style={{ margin: 0, fontSize: 20 }}>
+        <div style={{ minWidth: 0 }}>
+          <h2
+            style={{
+              margin: 0,
+              fontSize: 18,
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
             AntiHype • {TAB_TITLES[tab]}
           </h2>
           {updatedLabel && (
@@ -326,7 +335,14 @@ export function App() {
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            flexShrink: 0,
+          }}
+        >
           <button
             onClick={handleManualRefresh}
             disabled={refreshing}
@@ -337,8 +353,9 @@ export function App() {
               color: '#e2e8f0',
               background: '#1e293b',
               border: '1px solid #334155',
-              padding: '4px 10px',
+              padding: '5px 9px',
               borderRadius: 8,
+              whiteSpace: 'nowrap',
               cursor: refreshing ? 'wait' : 'pointer',
               opacity: refreshing ? 0.65 : 1,
             }}
@@ -349,10 +366,12 @@ export function App() {
           <span
             style={{
               fontSize: 12,
+              fontWeight: 600,
               color: apiOnline ? '#34d399' : '#cbd5e1',
               background: apiOnline ? '#064e3b' : '#334155',
-              padding: '4px 8px',
+              padding: '5px 8px',
               borderRadius: 8,
+              whiteSpace: 'nowrap',
             }}
           >
             {apiOnline ? 'API Live' : 'MVP'}
@@ -441,6 +460,7 @@ export function App() {
                       borderRadius: 8,
                       background: meta.bg,
                       color: meta.color,
+                      whiteSpace: 'nowrap',
                     }}
                   >
                     {meta.label}
@@ -540,6 +560,7 @@ export function App() {
                         borderRadius: 8,
                         background: meta.bg,
                         color: meta.color,
+                        whiteSpace: 'nowrap',
                       }}
                     >
                       {meta.label}
